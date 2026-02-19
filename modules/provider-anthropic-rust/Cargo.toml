@@ -1,0 +1,14 @@
+[package]
+name = "provider-anthropic-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+amplifier-core = { workspace = true }
+unified-llm = { path = "/home/bkrabach/dev/unified-llm-rust/crates/unified-llm", features = ["anthropic"] }
+unified-llm-types = { path = "/home/bkrabach/dev/unified-llm-rust/crates/unified-llm-types" }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

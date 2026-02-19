@@ -1,0 +1,7 @@
+modules:
+  providers:
+    - module: provider-anthropic-rust
+      source: native://modules/provider-anthropic-rust
+      config:
+        api_key_env: ANTHROPIC_API_KEY
+        model: claude-sonnet-4-20250514

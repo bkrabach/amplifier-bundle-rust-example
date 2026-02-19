@@ -1,0 +1,4 @@
+[module]
+name = "orchestrator-basic-rust"
+type = "orchestrator"
+transport = "native"

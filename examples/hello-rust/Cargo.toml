@@ -1,0 +1,12 @@
+[package]
+name = "hello-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+amplifier-core = { workspace = true }
+context-simple-rust = { path = "../../modules/context-simple-rust" }
+provider-anthropic-rust = { path = "../../modules/provider-anthropic-rust" }
+orchestrator-basic-rust = { path = "../../modules/orchestrator-basic-rust" }
+serde_json = { workspace = true }
+tokio = { workspace = true }

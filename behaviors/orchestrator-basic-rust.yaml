@@ -1,0 +1,6 @@
+modules:
+  orchestrators:
+    - module: orchestrator-basic-rust
+      source: native://modules/orchestrator-basic-rust
+      config:
+        max_iterations: 25

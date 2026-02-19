@@ -1,0 +1,4 @@
+[module]
+name = "provider-anthropic-rust"
+type = "provider"
+transport = "native"

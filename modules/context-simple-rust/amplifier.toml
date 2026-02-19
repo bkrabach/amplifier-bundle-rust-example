@@ -1,0 +1,4 @@
+[module]
+name = "context-simple-rust"
+type = "context"
+transport = "native"

@@ -1,0 +1,16 @@
+[workspace]
+members = [
+    "modules/context-simple-rust",
+    "modules/provider-anthropic-rust",
+    "modules/orchestrator-basic-rust",
+    "examples/hello-rust",
+    # "examples/grpc-service",  # Uncomment in Milestone 5
+]
+resolver = "2"
+
+[workspace.dependencies]
+amplifier-core = { git = "https://github.com/microsoft/amplifier-core", branch = "rust-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"

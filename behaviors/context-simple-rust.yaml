@@ -1,0 +1,4 @@
+modules:
+  contexts:
+    - module: context-simple-rust
+      source: native://modules/context-simple-rust

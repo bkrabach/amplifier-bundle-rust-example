@@ -1,0 +1,4 @@
+includes:
+  - behavior: ./provider-anthropic-rust.yaml
+  - behavior: ./orchestrator-basic-rust.yaml
+  - behavior: ./context-simple-rust.yaml
