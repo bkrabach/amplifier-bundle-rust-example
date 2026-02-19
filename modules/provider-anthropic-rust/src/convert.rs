@@ -2,27 +2,364 @@
 //!
 //! All conversions are mechanical field mapping — no business logic.
 
-use amplifier_core::errors::ProviderError;
-use amplifier_core::messages::{ChatRequest, ChatResponse};
+use std::collections::HashMap;
 
-/// Convert amplifier ChatRequest → unified-llm Request (stub).
-pub fn to_unified_request(
-    _request: &ChatRequest,
-    _model: &str,
-) -> unified_llm_types::Request {
-    todo!("Task 2.2")
+use amplifier_core::errors::ProviderError;
+use amplifier_core::messages::{
+    ChatRequest, ChatResponse, ContentBlock, Message, MessageContent, Role,
+    ToolCall as AmpToolCall, ToolSpec, Usage as AmpUsage,
+};
+use unified_llm_types::content::{ArgumentValue, ContentPart, ThinkingData, ToolCallData, ToolResultData};
+use unified_llm_types::message::{Message as UlmMessage, Role as UlmRole};
+use unified_llm_types::request::Request as UlmRequest;
+use unified_llm_types::tool::ToolDefinition;
+
+// ---------------------------------------------------------------------------
+// Request conversion: amplifier → unified-llm
+// ---------------------------------------------------------------------------
+
+/// Convert amplifier Role → unified-llm Role.
+fn convert_role(role: &Role) -> UlmRole {
+    match role {
+        Role::System => UlmRole::System,
+        Role::User => UlmRole::User,
+        Role::Assistant => UlmRole::Assistant,
+        Role::Tool => UlmRole::Tool,
+        Role::Function => UlmRole::Tool,
+        Role::Developer => UlmRole::Developer,
+    }
 }
 
+/// Convert amplifier MessageContent → Vec<ContentPart>.
+fn convert_content(content: &MessageContent) -> Vec<ContentPart> {
+    match content {
+        MessageContent::Text(s) => vec![ContentPart::text(s.clone())],
+        MessageContent::Blocks(blocks) => blocks.iter().map(convert_content_block).collect(),
+    }
+}
+
+/// Convert a single amplifier ContentBlock → unified-llm ContentPart.
+fn convert_content_block(block: &ContentBlock) -> ContentPart {
+    match block {
+        ContentBlock::Text { text, .. } => ContentPart::text(text.clone()),
+        ContentBlock::Thinking {
+            thinking,
+            signature,
+            ..
+        } => ContentPart::Thinking {
+            thinking: ThinkingData {
+                text: thinking.clone(),
+                signature: signature.clone(),
+                redacted: false,
+                data: None,
+            },
+        },
+        ContentBlock::RedactedThinking { data, .. } => ContentPart::RedactedThinking {
+            thinking: ThinkingData {
+                text: String::new(),
+                signature: None,
+                redacted: true,
+                data: Some(data.clone()),
+            },
+        },
+        ContentBlock::ToolCall {
+            id, name, input, ..
+        } => ContentPart::ToolCall {
+            tool_call: ToolCallData {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: ArgumentValue::Dict(
+                    input
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                ),
+                r#type: "function".into(),
+            },
+        },
+        ContentBlock::ToolResult {
+            tool_call_id,
+            output,
+            ..
+        } => ContentPart::ToolResult {
+            tool_result: ToolResultData {
+                tool_call_id: tool_call_id.clone(),
+                content: output.clone(),
+                is_error: false,
+                image_data: None,
+                image_media_type: None,
+            },
+        },
+        ContentBlock::Image { source, .. } => {
+            if let Some(url) = source.get("url").and_then(|v| v.as_str()) {
+                ContentPart::image_url(url)
+            } else {
+                ContentPart::text("[image]")
+            }
+        }
+        ContentBlock::Reasoning { content, .. } => {
+            let text = content
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join("");
+            ContentPart::Thinking {
+                thinking: ThinkingData {
+                    text,
+                    signature: None,
+                    redacted: false,
+                    data: None,
+                },
+            }
+        }
+    }
+}
+
+/// Convert amplifier Message → unified-llm Message.
+fn convert_message(msg: &Message) -> UlmMessage {
+    UlmMessage {
+        role: convert_role(&msg.role),
+        content: convert_content(&msg.content),
+        name: msg.name.clone(),
+        tool_call_id: msg.tool_call_id.clone(),
+    }
+}
+
+/// Convert amplifier ToolSpec → unified-llm ToolDefinition.
+fn convert_tool_spec(spec: &ToolSpec) -> ToolDefinition {
+    ToolDefinition {
+        name: spec.name.clone(),
+        description: spec.description.clone().unwrap_or_default(),
+        parameters: serde_json::Value::Object(
+            spec.parameters
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        strict: None,
+    }
+}
+
+/// Convert amplifier ChatRequest → unified-llm Request.
+pub fn to_unified_request(request: &ChatRequest, model: &str) -> UlmRequest {
+    // Extract system messages into the system field (Anthropic uses a separate field)
+    let mut system_text: Option<String> = None;
+    let mut non_system_messages: Vec<UlmMessage> = Vec::new();
+
+    for msg in &request.messages {
+        if matches!(msg.role, Role::System | Role::Developer) {
+            let text = match &msg.content {
+                MessageContent::Text(s) => s.clone(),
+                MessageContent::Blocks(blocks) => blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(""),
+            };
+            system_text = Some(match system_text {
+                Some(existing) => format!("{}\n\n{}", existing, text),
+                None => text,
+            });
+        } else {
+            non_system_messages.push(convert_message(msg));
+        }
+    }
+
+    let tools = request
+        .tools
+        .as_ref()
+        .map(|specs| specs.iter().map(convert_tool_spec).collect());
+
+    let model_str = request.model.as_deref().unwrap_or(model);
+
+    UlmRequest {
+        model: model_str.into(),
+        messages: non_system_messages,
+        provider: None,
+        system: system_text,
+        tools,
+        tool_choice: None,
+        response_format: None,
+        temperature: request.temperature,
+        top_p: request.top_p,
+        max_tokens: request.max_output_tokens.map(|v| v as u32),
+        stop_sequences: request.stop.clone(),
+        reasoning_effort: request.reasoning_effort.clone(),
+        provider_options: None,
+        metadata: None,
+        abort_signal: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response conversion: unified-llm → amplifier (stubs for Tasks 2.3/2.4)
+// ---------------------------------------------------------------------------
+
 /// Convert unified-llm Response → amplifier ChatResponse (stub).
-pub fn from_unified_response(
-    _response: unified_llm_types::Response,
-) -> ChatResponse {
+pub fn from_unified_response(_response: unified_llm_types::Response) -> ChatResponse {
     todo!("Task 2.3")
 }
 
 /// Convert unified-llm Error → amplifier ProviderError (stub).
-pub fn from_unified_error(
-    _error: unified_llm_types::Error,
-) -> ProviderError {
+pub fn from_unified_error(_error: unified_llm_types::Error) -> ProviderError {
     todo!("Task 2.4")
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use amplifier_core::messages::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn make_simple_request() -> ChatRequest {
+        ChatRequest {
+            messages: vec![Message {
+                role: Role::User,
+                content: MessageContent::Text("Hello".into()),
+                name: None,
+                tool_call_id: None,
+                metadata: None,
+                extensions: HashMap::new(),
+            }],
+            tools: None,
+            response_format: None,
+            temperature: Some(0.7),
+            top_p: None,
+            max_output_tokens: Some(4096),
+            conversation_id: None,
+            stream: None,
+            metadata: None,
+            model: Some("claude-sonnet-4-20250514".into()),
+            tool_choice: None,
+            stop: None,
+            reasoning_effort: None,
+            timeout: None,
+            extensions: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn request_converts_model() {
+        let req = make_simple_request();
+        let ulm = to_unified_request(&req, "claude-sonnet-4-20250514");
+        assert_eq!(ulm.model, "claude-sonnet-4-20250514");
+    }
+
+    #[test]
+    fn request_converts_temperature() {
+        let req = make_simple_request();
+        let ulm = to_unified_request(&req, "test");
+        assert_eq!(ulm.temperature, Some(0.7));
+    }
+
+    #[test]
+    fn request_converts_max_tokens() {
+        let req = make_simple_request();
+        let ulm = to_unified_request(&req, "test");
+        assert_eq!(ulm.max_tokens, Some(4096));
+    }
+
+    #[test]
+    fn request_converts_user_message() {
+        let req = make_simple_request();
+        let ulm = to_unified_request(&req, "test");
+        assert_eq!(ulm.messages.len(), 1);
+        assert_eq!(ulm.messages[0].role, unified_llm_types::Role::User);
+        assert_eq!(ulm.messages[0].text(), "Hello");
+    }
+
+    #[test]
+    fn request_converts_system_message_to_system_field() {
+        let req = ChatRequest {
+            messages: vec![
+                Message {
+                    role: Role::System,
+                    content: MessageContent::Text("You are helpful.".into()),
+                    name: None,
+                    tool_call_id: None,
+                    metadata: None,
+                    extensions: HashMap::new(),
+                },
+                Message {
+                    role: Role::User,
+                    content: MessageContent::Text("Hello".into()),
+                    name: None,
+                    tool_call_id: None,
+                    metadata: None,
+                    extensions: HashMap::new(),
+                },
+            ],
+            tools: None,
+            response_format: None,
+            temperature: None,
+            top_p: None,
+            max_output_tokens: None,
+            conversation_id: None,
+            stream: None,
+            metadata: None,
+            model: None,
+            tool_choice: None,
+            stop: None,
+            reasoning_effort: None,
+            timeout: None,
+            extensions: HashMap::new(),
+        };
+        let ulm = to_unified_request(&req, "test");
+        assert_eq!(ulm.system, Some("You are helpful.".into()));
+        assert_eq!(ulm.messages.len(), 1);
+    }
+
+    #[test]
+    fn request_converts_tools() {
+        let req = ChatRequest {
+            messages: vec![Message {
+                role: Role::User,
+                content: MessageContent::Text("hi".into()),
+                name: None,
+                tool_call_id: None,
+                metadata: None,
+                extensions: HashMap::new(),
+            }],
+            tools: Some(vec![ToolSpec {
+                name: "echo".into(),
+                parameters: {
+                    let mut m = HashMap::new();
+                    m.insert("type".into(), json!("object"));
+                    m.insert(
+                        "properties".into(),
+                        json!({"text": {"type": "string"}}),
+                    );
+                    m
+                },
+                description: Some("Echo input".into()),
+                extensions: HashMap::new(),
+            }]),
+            response_format: None,
+            temperature: None,
+            top_p: None,
+            max_output_tokens: None,
+            conversation_id: None,
+            stream: None,
+            metadata: None,
+            model: None,
+            tool_choice: None,
+            stop: None,
+            reasoning_effort: None,
+            timeout: None,
+            extensions: HashMap::new(),
+        };
+        let ulm = to_unified_request(&req, "test");
+        let tools = ulm.tools.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo");
+        assert_eq!(tools[0].description, "Echo input");
+    }
 }
