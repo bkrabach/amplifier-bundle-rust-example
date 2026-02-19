@@ -146,30 +146,41 @@ impl Orchestrator for BasicOrchestrator {
 
                 // Execute tool calls sequentially
                 for tool_call in &tool_calls {
-                    let result_str = if let Some(tool) = tools.get(&tool_call.name) {
+                    let result_value: Value = if let Some(tool) = tools.get(&tool_call.name) {
                         let input = serde_json::to_value(&tool_call.arguments)
                             .unwrap_or(serde_json::json!({}));
                         match tool.execute(input).await {
-                            Ok(result) => match &result.output {
-                                Some(v) => serde_json::to_string(v).unwrap_or_default(),
-                                None => match &result.error {
-                                    Some(e) => serde_json::to_string(e).unwrap_or_default(),
-                                    None => String::new(),
+                            Ok(result) => match result.output {
+                                Some(v) => v,
+                                None => match result.error {
+                                    Some(e) => serde_json::to_value(e)
+                                        .unwrap_or(Value::String(String::new())),
+                                    None => Value::String(String::new()),
                                 },
                             },
-                            Err(e) => format!("Tool error: {e}"),
+                            Err(e) => Value::String(format!("Tool error: {e}")),
                         }
                     } else {
                         // Tool not found — return error result so the LLM knows
-                        format!("Tool '{}' not found", tool_call.name)
+                        Value::String(format!("Tool '{}' not found", tool_call.name))
                     };
 
-                    // Add tool result to context
+                    // Add tool result to context as a ToolResult content block.
+                    // This ensures proper round-trip: the content deserializes as
+                    // MessageContent::Blocks([ContentBlock::ToolResult{...}]) which
+                    // converts to ContentPart::ToolResult for provider adapters.
+                    // Storing as plain text would produce ContentPart::Text, which
+                    // Anthropic's adapter silently drops (it only extracts ToolResult
+                    // parts from tool-role messages).
                     context
                         .add_message(serde_json::json!({
                             "role": "tool",
                             "tool_call_id": tool_call.id,
-                            "content": result_str,
+                            "content": [{
+                                "type": "tool_result",
+                                "tool_call_id": tool_call.id,
+                                "output": result_value,
+                            }],
                         }))
                         .await
                         .map_err(AmplifierError::Context)?;
@@ -574,11 +585,13 @@ mod tests {
             .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
             .expect("Should have a tool result message");
         assert_eq!(tool_msg["tool_call_id"], "call_x");
-        // The content should mention "not found"
-        let content = tool_msg["content"].as_str().unwrap_or("");
+        // The content should be a ToolResult block whose output mentions "not found"
+        let output = tool_msg["content"][0]["output"]
+            .as_str()
+            .unwrap_or("");
         assert!(
-            content.to_lowercase().contains("not found"),
-            "Tool result should indicate tool not found, got: {content}"
+            output.to_lowercase().contains("not found"),
+            "Tool result should indicate tool not found, got: {output}"
         );
     }
 }
