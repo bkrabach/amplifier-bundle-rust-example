@@ -9,9 +9,12 @@ use amplifier_core::messages::{
     ChatRequest, ChatResponse, ContentBlock, Message, MessageContent, Role,
     ToolCall as AmpToolCall, ToolSpec, Usage as AmpUsage,
 };
-use unified_llm_types::content::{ArgumentValue, ContentPart, ThinkingData, ToolCallData, ToolResultData};
+use unified_llm_types::content::{
+    ArgumentValue, ContentPart, ThinkingData, ToolCallData, ToolResultData,
+};
 use unified_llm_types::message::{Message as UlmMessage, Role as UlmRole};
 use unified_llm_types::request::Request as UlmRequest;
+use unified_llm_types::response::{Response as UlmResponse, Usage as UlmUsage};
 use unified_llm_types::tool::ToolDefinition;
 
 // ---------------------------------------------------------------------------
@@ -195,13 +198,131 @@ pub fn to_unified_request(request: &ChatRequest, model: &str) -> UlmRequest {
 }
 
 // ---------------------------------------------------------------------------
-// Response conversion: unified-llm → amplifier (stubs for Tasks 2.3/2.4)
+// Response conversion: unified-llm → amplifier
 // ---------------------------------------------------------------------------
 
-/// Convert unified-llm Response → amplifier ChatResponse (stub).
-pub fn from_unified_response(_response: unified_llm_types::Response) -> ChatResponse {
-    todo!("Task 2.3")
+/// Convert unified-llm ContentPart → amplifier ContentBlock.
+fn convert_content_part_back(part: &ContentPart) -> ContentBlock {
+    match part {
+        ContentPart::Text { text } => ContentBlock::Text {
+            text: text.clone(),
+            visibility: None,
+            extensions: HashMap::new(),
+        },
+        ContentPart::Thinking { thinking } => ContentBlock::Thinking {
+            thinking: thinking.text.clone(),
+            signature: thinking.signature.clone(),
+            visibility: None,
+            content: None,
+            extensions: HashMap::new(),
+        },
+        ContentPart::RedactedThinking { thinking } => ContentBlock::RedactedThinking {
+            data: thinking.data.clone().unwrap_or_default(),
+            visibility: None,
+            extensions: HashMap::new(),
+        },
+        ContentPart::ToolCall { tool_call } => {
+            let input: HashMap<String, serde_json::Value> = match &tool_call.arguments {
+                ArgumentValue::Dict(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                ArgumentValue::Raw(s) => {
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(s) {
+                        map.into_iter().collect()
+                    } else {
+                        let mut m = HashMap::new();
+                        m.insert("raw".into(), serde_json::json!(s));
+                        m
+                    }
+                }
+            };
+            ContentBlock::ToolCall {
+                id: tool_call.id.clone(),
+                name: tool_call.name.clone(),
+                input,
+                visibility: None,
+                extensions: HashMap::new(),
+            }
+        }
+        ContentPart::ToolResult { tool_result } => ContentBlock::ToolResult {
+            tool_call_id: tool_result.tool_call_id.clone(),
+            output: tool_result.content.clone(),
+            visibility: None,
+            extensions: HashMap::new(),
+        },
+        _ => ContentBlock::Text {
+            text: "[unsupported content type]".into(),
+            visibility: None,
+            extensions: HashMap::new(),
+        },
+    }
 }
+
+/// Convert unified-llm Usage → amplifier Usage.
+fn convert_usage(usage: &UlmUsage) -> AmpUsage {
+    AmpUsage {
+        input_tokens: usage.input_tokens as i64,
+        output_tokens: usage.output_tokens as i64,
+        total_tokens: usage.total_tokens as i64,
+        reasoning_tokens: usage.reasoning_tokens.map(|v| v as i64),
+        cache_read_tokens: usage.cache_read_tokens.map(|v| v as i64),
+        cache_write_tokens: usage.cache_write_tokens.map(|v| v as i64),
+        extensions: HashMap::new(),
+    }
+}
+
+/// Convert unified-llm Response → amplifier ChatResponse.
+pub fn from_unified_response(response: UlmResponse) -> ChatResponse {
+    // Convert content parts
+    let content: Vec<ContentBlock> = response
+        .message
+        .content
+        .iter()
+        .map(convert_content_part_back)
+        .collect();
+
+    // Extract tool calls from content
+    let tool_calls: Vec<AmpToolCall> = response
+        .tool_calls()
+        .iter()
+        .map(|tc| {
+            let arguments: HashMap<String, serde_json::Value> = match &tc.arguments {
+                ArgumentValue::Dict(map) => {
+                    map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+                }
+                ArgumentValue::Raw(s) => {
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(s) {
+                        map.into_iter().collect()
+                    } else {
+                        HashMap::new()
+                    }
+                }
+            };
+            AmpToolCall {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                arguments,
+                extensions: HashMap::new(),
+            }
+        })
+        .collect();
+
+    ChatResponse {
+        content,
+        tool_calls: if tool_calls.is_empty() {
+            None
+        } else {
+            Some(tool_calls)
+        },
+        usage: Some(convert_usage(&response.usage)),
+        degradation: None,
+        finish_reason: Some(response.finish_reason.reason.clone()),
+        metadata: None,
+        extensions: HashMap::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Error conversion: unified-llm → amplifier (stub for Task 2.4)
+// ---------------------------------------------------------------------------
 
 /// Convert unified-llm Error → amplifier ProviderError (stub).
 pub fn from_unified_error(_error: unified_llm_types::Error) -> ProviderError {
@@ -217,7 +338,11 @@ mod tests {
     use super::*;
     use amplifier_core::messages::*;
     use serde_json::json;
-    use std::collections::HashMap;
+    use unified_llm_types::content::{ArgumentValue, ContentPart, ToolCallData};
+    use unified_llm_types::message::{Message as UlmMessage, Role as UlmRole};
+    use unified_llm_types::response::{FinishReason, Response, Usage};
+
+    // -- Request conversion helpers --
 
     fn make_simple_request() -> ChatRequest {
         ChatRequest {
@@ -245,6 +370,8 @@ mod tests {
             extensions: HashMap::new(),
         }
     }
+
+    // -- Request conversion tests (Task 2.2) --
 
     #[test]
     fn request_converts_model() {
@@ -361,5 +488,104 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo");
         assert_eq!(tools[0].description, "Echo input");
+    }
+
+    // -- Response conversion tests (Task 2.3) --
+
+    #[test]
+    fn response_converts_text() {
+        let resp = Response {
+            id: "resp_1".into(),
+            model: "claude-sonnet-4-20250514".into(),
+            provider: "anthropic".into(),
+            message: UlmMessage::assistant("Hello!"),
+            finish_reason: FinishReason::stop(),
+            usage: Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                total_tokens: 15,
+                ..Default::default()
+            },
+            raw: None,
+            warnings: vec![],
+            rate_limit: None,
+        };
+        let amp = from_unified_response(resp);
+        assert_eq!(amp.content.len(), 1);
+        match &amp.content[0] {
+            ContentBlock::Text { text, .. } => assert_eq!(text, "Hello!"),
+            _ => panic!("Expected Text block"),
+        }
+        assert_eq!(amp.finish_reason, Some("stop".into()));
+    }
+
+    #[test]
+    fn response_converts_usage() {
+        let resp = Response {
+            id: "resp_1".into(),
+            model: "test".into(),
+            provider: "anthropic".into(),
+            message: UlmMessage::assistant("Hi"),
+            finish_reason: FinishReason::stop(),
+            usage: Usage {
+                input_tokens: 100,
+                output_tokens: 50,
+                total_tokens: 150,
+                reasoning_tokens: Some(20),
+                cache_read_tokens: Some(80),
+                cache_write_tokens: None,
+                raw: None,
+            },
+            raw: None,
+            warnings: vec![],
+            rate_limit: None,
+        };
+        let amp = from_unified_response(resp);
+        let usage = amp.usage.unwrap();
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 50);
+        assert_eq!(usage.total_tokens, 150);
+        assert_eq!(usage.reasoning_tokens, Some(20));
+        assert_eq!(usage.cache_read_tokens, Some(80));
+    }
+
+    #[test]
+    fn response_converts_tool_calls() {
+        let resp = Response {
+            id: "resp_1".into(),
+            model: "test".into(),
+            provider: "anthropic".into(),
+            message: UlmMessage {
+                role: UlmRole::Assistant,
+                content: vec![
+                    ContentPart::text("Let me check."),
+                    ContentPart::ToolCall {
+                        tool_call: ToolCallData {
+                            id: "call_1".into(),
+                            name: "echo".into(),
+                            arguments: ArgumentValue::Dict({
+                                let mut m = serde_json::Map::new();
+                                m.insert("text".into(), serde_json::json!("hello"));
+                                m
+                            }),
+                            r#type: "function".into(),
+                        },
+                    },
+                ],
+                name: None,
+                tool_call_id: None,
+            },
+            finish_reason: FinishReason::tool_calls(),
+            usage: Usage::default(),
+            raw: None,
+            warnings: vec![],
+            rate_limit: None,
+        };
+        let amp = from_unified_response(resp);
+        let calls = amp.tool_calls.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "echo");
+        assert_eq!(amp.finish_reason, Some("tool_calls".into()));
     }
 }
