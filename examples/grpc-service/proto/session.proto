@@ -1,0 +1,25 @@
+syntax = "proto3";
+package amplifier.session;
+
+service SessionService {
+  rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+}
+
+message ExecuteRequest {
+  string prompt = 1;
+  string model = 2;
+  int32 max_iterations = 3;
+}
+
+message ExecuteResponse {
+  string response = 1;
+  string session_id = 2;
+  int32 turn_count = 3;
+  Usage usage = 4;
+}
+
+message Usage {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 total_tokens = 3;
+}

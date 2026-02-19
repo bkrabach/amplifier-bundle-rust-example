@@ -4,7 +4,7 @@ members = [
     "modules/provider-anthropic-rust",
     "modules/orchestrator-basic-rust",
     "examples/hello-rust",
-    # "examples/grpc-service",  # Uncomment in Milestone 5
+    "examples/grpc-service",
 ]
 resolver = "2"
 

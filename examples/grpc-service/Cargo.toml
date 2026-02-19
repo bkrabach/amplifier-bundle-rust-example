@@ -3,5 +3,23 @@ name = "grpc-service"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "grpc-server"
+path = "src/server.rs"
+
+[[bin]]
+name = "grpc-client"
+path = "src/client.rs"
+
 [dependencies]
-# TODO: Milestone 5
+amplifier-core = { workspace = true }
+provider-anthropic-rust = { path = "../../modules/provider-anthropic-rust" }
+orchestrator-basic-rust = { path = "../../modules/orchestrator-basic-rust" }
+context-simple-rust = { path = "../../modules/context-simple-rust" }
+tonic = "0.12"
+prost = "0.13"
+tokio = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+tonic-build = "0.12"
