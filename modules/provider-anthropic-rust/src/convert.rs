@@ -12,6 +12,7 @@ use amplifier_core::messages::{
 use unified_llm_types::content::{
     ArgumentValue, ContentPart, ThinkingData, ToolCallData, ToolResultData,
 };
+use unified_llm_types::error::{Error as UlmError, ErrorKind};
 use unified_llm_types::message::{Message as UlmMessage, Role as UlmRole};
 use unified_llm_types::request::Request as UlmRequest;
 use unified_llm_types::response::{Response as UlmResponse, Usage as UlmUsage};
@@ -223,7 +224,9 @@ fn convert_content_part_back(part: &ContentPart) -> ContentBlock {
         },
         ContentPart::ToolCall { tool_call } => {
             let input: HashMap<String, serde_json::Value> = match &tool_call.arguments {
-                ArgumentValue::Dict(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                ArgumentValue::Dict(map) => {
+                    map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+                }
                 ArgumentValue::Raw(s) => {
                     if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(s) {
                         map.into_iter().collect()
@@ -321,12 +324,56 @@ pub fn from_unified_response(response: UlmResponse) -> ChatResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Error conversion: unified-llm → amplifier (stub for Task 2.4)
+// Error conversion: unified-llm → amplifier
 // ---------------------------------------------------------------------------
 
-/// Convert unified-llm Error → amplifier ProviderError (stub).
-pub fn from_unified_error(_error: unified_llm_types::Error) -> ProviderError {
-    todo!("Task 2.4")
+/// Convert unified-llm Error → amplifier ProviderError.
+///
+/// Maps the 17 `ErrorKind` variants to the 8 `ProviderError` variants.
+pub fn from_unified_error(error: UlmError) -> ProviderError {
+    let provider = error.provider.clone();
+    let message = error.message.clone();
+
+    match error.kind {
+        ErrorKind::Authentication | ErrorKind::AccessDenied => ProviderError::Authentication {
+            message,
+            provider,
+        },
+        ErrorKind::RateLimit | ErrorKind::QuotaExceeded => ProviderError::RateLimit {
+            message,
+            provider,
+            retry_after: error.retry_after.map(|d| d.as_secs_f64()),
+        },
+        ErrorKind::ContextLength => ProviderError::ContextLength {
+            message,
+            provider,
+        },
+        ErrorKind::ContentFilter => ProviderError::ContentFilter {
+            message,
+            provider,
+        },
+        ErrorKind::InvalidRequest | ErrorKind::InvalidToolCall | ErrorKind::UnsupportedToolChoice => {
+            ProviderError::InvalidRequest {
+                message,
+                provider,
+            }
+        }
+        ErrorKind::Server | ErrorKind::Network => ProviderError::Unavailable {
+            message,
+            provider,
+            status_code: error.status_code,
+        },
+        ErrorKind::RequestTimeout => ProviderError::Timeout {
+            message,
+            provider,
+        },
+        _ => ProviderError::Other {
+            message,
+            provider,
+            status_code: error.status_code,
+            retryable: error.retryable,
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -587,5 +634,99 @@ mod tests {
         assert_eq!(calls[0].id, "call_1");
         assert_eq!(calls[0].name, "echo");
         assert_eq!(amp.finish_reason, Some("tool_calls".into()));
+    }
+
+    // -- Error conversion tests (Task 2.4) --
+
+    #[test]
+    fn error_converts_authentication() {
+        let err = unified_llm_types::Error::from_http_status(
+            401,
+            "Unauthorized".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::Authentication { .. }));
+    }
+
+    #[test]
+    fn error_converts_rate_limit() {
+        let err = unified_llm_types::Error::from_http_status(
+            429,
+            "Rate limited".into(),
+            "anthropic",
+            None,
+            Some(std::time::Duration::from_secs(5)),
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::RateLimit { .. }));
+        assert!(amp.retryable());
+    }
+
+    #[test]
+    fn error_converts_timeout() {
+        let err = unified_llm_types::Error::from_http_status(
+            408,
+            "Timeout".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::Timeout { .. }));
+    }
+
+    #[test]
+    fn error_converts_server() {
+        let err = unified_llm_types::Error::from_http_status(
+            503,
+            "Service unavailable".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::Unavailable { .. }));
+    }
+
+    #[test]
+    fn error_converts_invalid_request() {
+        let err = unified_llm_types::Error::from_http_status(
+            400,
+            "Bad request".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn error_converts_access_denied_to_authentication() {
+        let err = unified_llm_types::Error::from_http_status(
+            403,
+            "Forbidden".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::Authentication { .. }));
+    }
+
+    #[test]
+    fn error_converts_context_length() {
+        let err = unified_llm_types::Error::from_http_status(
+            413,
+            "Request too large".into(),
+            "anthropic",
+            None,
+            None,
+        );
+        let amp = from_unified_error(err);
+        assert!(matches!(amp, ProviderError::ContextLength { .. }));
     }
 }
