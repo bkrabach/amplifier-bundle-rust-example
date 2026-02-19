@@ -108,6 +108,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .coordinator_mut()
         .mount_tool("echo", Arc::new(EchoTool));
 
+    // -----------------------------------------------------------------------
+    // Optional: mount a remote gRPC tool alongside native tools.
+    // Uncomment the lines below (and add `grpc-bridge` to Cargo.toml deps)
+    // to load a tool from any language that implements the ToolService proto.
+    //
+    //   use grpc_bridge::GrpcToolBridge;
+    //
+    //   let grpc_tool = GrpcToolBridge::connect("http://localhost:50052")
+    //       .await
+    //       .expect("Failed to connect to gRPC tool service");
+    //   session
+    //       .coordinator_mut()
+    //       .mount_tool(grpc_tool.name(), Arc::new(grpc_tool));
+    // -----------------------------------------------------------------------
+
     // Run
     session.set_initialized();
     let response = session.execute(&prompt).await?;
