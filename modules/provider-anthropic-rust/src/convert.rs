@@ -383,7 +383,6 @@ pub fn from_unified_error(error: UlmError) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amplifier_core::messages::*;
     use serde_json::json;
     use unified_llm_types::content::{ArgumentValue, ContentPart, ToolCallData};
     use unified_llm_types::message::{Message as UlmMessage, Role as UlmRole};
